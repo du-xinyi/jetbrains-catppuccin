@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jetbrains-mocha-accent"
+dynamic = ["version"]
+description = "为 JetBrains IDE 选择 Catppuccin Mocha 强调色的桌面工具"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "jetbrains_mocha_accent/data/licenses/*"]
+requires-python = ">=3.10"
+keywords = ["jetbrains", "intellij", "catppuccin", "theme", "accent"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Environment :: X11 Applications",
+    "Intended Audience :: Developers",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Desktop Environment",
+]
+
+[tool.setuptools]
+packages = ["jetbrains_mocha_accent"]
+
+[tool.setuptools.dynamic]
+version = { attr = "jetbrains_mocha_accent.__version__" }
+
+[tool.setuptools.package-data]
+jetbrains_mocha_accent = [
+    "data/whiskers",
+    "data/licenses/*",
+    "data/upstream/*/*",
+    "data/upstream/*/templates/*",
+]
