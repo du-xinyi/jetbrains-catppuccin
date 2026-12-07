@@ -21,7 +21,7 @@ class Profile:
 
     @property
     def jar(self) -> Path:
-        return self.plugins / "catppuccin-mocha-blue/lib/theme.jar"
+        return self.plugins / "catppuccin-local/lib/theme.jar"
 
 
 def _logged_directories(cache: Path) -> dict[tuple[str, Path], dict[str, Path]]:
@@ -94,5 +94,5 @@ def discover(install_root: Path | None = None) -> Iterator[Profile]:
         yield Profile(
             product=info["name"], build=info["buildNumber"], code=info["productCode"],
             home=metadata.parent, config=config, plugins=paths.get("plugins", data_root / selector),
-            state=state_root / "catppuccin-mocha-blue" / selector, selector=selector,
+            state=state_root / "jetbrains-catppuccin" / selector, selector=selector,
         )

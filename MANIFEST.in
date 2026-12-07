@@ -1,1 +1,1 @@
-include build.sh main.py
+include build.sh main.py README.en.md

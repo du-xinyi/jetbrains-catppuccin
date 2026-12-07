@@ -3,7 +3,7 @@
 
 import sys
 
-from jetbrains_mocha_accent.main import main
+from jetbrains_catppuccin.main import main
 
 if __name__ == "__main__":
     sys.exit(main())

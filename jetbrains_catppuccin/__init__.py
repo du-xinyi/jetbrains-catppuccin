@@ -1,4 +1,4 @@
-"""为 JetBrains IDE 选择 Catppuccin Mocha 强调色。"""
+"""为 JetBrains IDE 选择 Catppuccin 配色和强调色。"""
 
 from __future__ import annotations
 
@@ -6,11 +6,11 @@ import os
 import sys
 from pathlib import Path
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 PACKAGE = Path(__file__).resolve().parent
 DATA = PACKAGE / "data"
-CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "jetbrains-mocha-accent"
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "jetbrains-catppuccin"
 # 打包成可执行文件后 sys.executable 是程序本身，用内部参数 --cli 进入命令行模式。
 FROZEN = getattr(sys, "frozen", False)
 CLI_COMMAND = (sys.executable, "--cli") if FROZEN else (sys.executable, "-m", f"{__name__}.apply")

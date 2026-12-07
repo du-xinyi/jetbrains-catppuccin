@@ -1,8 +1,8 @@
 #!/bin/sh
-# 在 .venv 中安装 PyInstaller，把项目打包成单个可执行文件 dist/jetbrains-mocha-accent。
+# 在 .venv 中安装 PyInstaller，把项目打包成单个可执行文件 dist/jetbrains-catppuccin。
 set -eu
 
-NAME=jetbrains-mocha-accent
+NAME=jetbrains-catppuccin
 SOURCE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 VENV=$SOURCE/.venv
 OUTPUT=$SOURCE/dist/$NAME
@@ -55,7 +55,7 @@ fi
 LC_ALL=C.UTF-8 "$VENV/bin/python" -m PyInstaller --noconfirm --clean --onefile --log-level WARN \
     --name "$NAME" \
     --distpath "$SOURCE/dist" --workpath "$SOURCE/build" --specpath "$SOURCE/build" \
-    --add-data "$SOURCE/jetbrains_mocha_accent/data:jetbrains_mocha_accent/data" \
+    --add-data "$SOURCE/jetbrains_catppuccin/data:jetbrains_catppuccin/data" \
     "$SOURCE/main.py"
 rm -rf "$SOURCE/build"
 

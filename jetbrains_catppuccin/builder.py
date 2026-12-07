@@ -1,4 +1,4 @@
-"""从同版本官方模板生成自选强调色的 Catppuccin Mocha 插件。"""
+"""从同版本官方模板生成指定配色和强调色的 Catppuccin 插件。"""
 from __future__ import annotations
 
 import hashlib
@@ -16,33 +16,19 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from . import CACHE, DATA
+from .palette import ACCENT_NAMES, FLAVORS
 
 WHISKERS_SHA256 = "75a1d3e208e8691fb78a8f0c281e411cb6fb6a6b82a14266b3cdb725c2289aa9"
 UPSTREAM = "com.github.catppuccin.jetbrains"
-# 保留旧版 Blue 的 ID 和路径，确保换色可以就地更新插件。
-LOCAL_THEME = "local.catppuccin.mocha.blue"
-PREFIX = "local-catppuccin-blue"
-ACCENTS: dict[str, str] = {
-    "rosewater": "#f5e0dc",
-    "flamingo": "#f2cdcd",
-    "pink": "#f5c2e7",
-    "mauve": "#cba6f7",
-    "red": "#f38ba8",
-    "maroon": "#eba0ac",
-    "peach": "#fab387",
-    "yellow": "#f9e2af",
-    "green": "#a6e3a1",
-    "teal": "#94e2d5",
-    "sky": "#89dceb",
-    "sapphire": "#74c7ec",
-    "blue": "#89b4fa",
-    "lavender": "#b4befe",
-}
+LOCAL_THEME = "local.catppuccin"
+PREFIX = "local-catppuccin"
+DEFAULT_FLAVOR = "mocha"
+DEFAULT_ACCENT = "mauve"
 
 
-def scheme_name(accent: str) -> str:
-    """返回本地编辑器配色的显示名称。"""
-    return f"Catppuccin Mocha {accent.title()}"
+def scheme_name(flavor: str, accent: str) -> str:
+    """返回本地编辑器配色的显示名称，例如 Catppuccin Frappé Peach。"""
+    return f"Catppuccin {FLAVORS[flavor].name} {accent.title()}"
 
 
 def source(version: str, name: str) -> bytes:
@@ -74,17 +60,17 @@ def whiskers() -> Path:
     return target
 
 
-def render(tool: Path, work: Path, accent: str | None = None) -> dict[str, bytes]:
+def render(tool: Path, work: Path, flavor: str, accent: str | None = None) -> dict[str, bytes]:
     output = work / "src/main/resources/themes"
     for template in ("ui.theme.tera", "editor.tera"):
-        command = [str(tool), "--flavor", "mocha"]
+        command = [str(tool), "--flavor", flavor]
         if accent is not None:
             command.extend(["--overrides", json.dumps({"accent": accent})])
         subprocess.run([*command, template], cwd=work, check=True, stdout=subprocess.DEVNULL)
     return {file.name: file.read_bytes() for file in output.iterdir()}
 
 
-def scheme_xml(original: bytes, rendered: bytes, accent: str) -> bytes:
+def scheme_xml(original: bytes, rendered: bytes, flavor: str, accent: str) -> bytes:
     before = ET.fromstring(original)
     after = ET.fromstring(rendered)
     # 只允许强调色影响 Git Blame 年龄梯度和选中的编辑器标签。
@@ -94,8 +80,8 @@ def scheme_xml(original: bytes, rendered: bytes, accent: str) -> bytes:
         if old is None or new is None:
             raise ValueError(f"编辑器方案缺少 {key}")
         old.set("value", new.attrib["value"])
-    mauve = ACCENTS["mauve"][1:]
-    color = ACCENTS[accent][1:]
+    mauve = FLAVORS[flavor].colors["mauve"][1:]
+    color = FLAVORS[flavor].colors[accent][1:]
     # 旧模板把这三项绑定到 Mauve，新模板可以直接使用选中的强调色。
     for key in (
         "colors/option[@name='TAB_UNDERLINE']",
@@ -109,15 +95,20 @@ def scheme_xml(original: bytes, rendered: bytes, accent: str) -> bytes:
         new.set("value", color)
     if ET.tostring(before) != ET.tostring(after):
         raise ValueError("官方编辑器 accent 影响范围已改变，请审查新版本")
-    after.set("name", scheme_name(accent))
+    after.set("name", scheme_name(flavor, accent))
     return ET.tostring(after, encoding="utf-8")
 
 
-def build(source_jar: Path, *, standalone: bool = False, accent: str = "blue") -> bytes:
-    """复现官方默认主题并返回采用指定强调色的 Mocha 主题 JAR。"""
-    if accent not in ACCENTS:
-        raise ValueError(f"不支持的 Mocha 强调色：{accent}")
-    name = scheme_name(accent)
+def build(
+    source_jar: Path, *, standalone: bool = False, flavor: str = DEFAULT_FLAVOR, accent: str = DEFAULT_ACCENT,
+) -> bytes:
+    """复现官方默认主题，返回采用指定配色和强调色的主题 JAR。"""
+    if flavor not in FLAVORS:
+        raise ValueError(f"不支持的配色：{flavor}")
+    if accent not in ACCENT_NAMES:
+        raise ValueError(f"不支持的强调色：{accent}")
+    palette = FLAVORS[flavor]
+    name = scheme_name(flavor, accent)
     tool = whiskers()
     with ZipFile(source_jar) as jar, tempfile.TemporaryDirectory() as tmp:
         if jar.testzip() is not None:
@@ -129,13 +120,13 @@ def build(source_jar: Path, *, standalone: bool = False, accent: str = "blue") -
         work = Path(tmp)
         for template in ("ui.theme.tera", "editor.tera"):
             (work / template).write_bytes(source(version, "templates/" + template))
-        default = render(tool, work)
-        recolored = render(tool, work, accent)
+        default = render(tool, work, flavor)
+        recolored = render(tool, work, flavor, accent)
         resources = {"META-INF/LICENSE": source(version, "LICENSE")}
         plugin = ET.Element("idea-plugin")
         for tag, value in (("id", LOCAL_THEME + ".theme"), ("name", name),
                            ("version", version + ".1"), ("vendor", "Local"),
-                           ("description", f"Catppuccin Mocha with a {accent} UI accent."),
+                           ("description", f"Catppuccin {palette.name} with a {accent} UI accent."),
                            ("depends", "com.intellij.modules.platform")):
             ET.SubElement(plugin, tag).text = value
         if not standalone:
@@ -146,26 +137,27 @@ def build(source_jar: Path, *, standalone: bool = False, accent: str = "blue") -
         extensions = ET.SubElement(plugin, "extensions", defaultExtensionNs="com.intellij")
         for suffix in ("", ".islands"):
             provider = descriptor.find(
-                f"extensions/themeProvider[@id='com.github.catppuccin.mocha{suffix}.jetbrains']"
+                f"extensions/themeProvider[@id='com.github.catppuccin.{flavor}{suffix}.jetbrains']"
             )
             if provider is None:
-                raise ValueError(f"缺少官方 Mocha{suffix} 主题注册")
+                raise ValueError(f"缺少官方 {palette.name}{suffix} 主题注册")
             original_path = provider.attrib["path"].lstrip("/")
             filename = Path(original_path).name
             original = json.loads(jar.read(original_path))
             if original != json.loads(default[filename]):
                 raise ValueError(f"{filename} 与同版本默认模板生成结果不同")
             theme = json.loads(recolored[filename])
-            palette = theme["colors"]
-            if palette["mauve"] != ACCENTS["mauve"] or palette["accentColor"] != ACCENTS[accent]:
-                raise ValueError("官方 Mocha 色板或 accent 参数已改变")
+            colors = theme["colors"]
+            if any(colors.get(key) != value for key, value in palette.colors.items()) \
+                    or colors["accentColor"] != palette.colors[accent]:
+                raise ValueError(f"官方 {palette.name} 色板或 accent 参数已改变")
             editor_path = original["editorScheme"].lstrip("/")
             editor_file = Path(editor_path).name
             editor = jar.read(editor_path)
             if ET.tostring(ET.fromstring(editor)) != ET.tostring(ET.fromstring(default[editor_file])):
                 raise ValueError(f"{editor_path} 与同版本默认模板生成结果不同")
-            scheme_path = f"{PREFIX}/mocha.xml"
-            generated = scheme_xml(editor, recolored[editor_file], accent)
+            scheme_path = f"{PREFIX}/scheme.xml"
+            generated = scheme_xml(editor, recolored[editor_file], flavor, accent)
             if scheme_path in resources and generated != resources[scheme_path]:
                 raise ValueError("两种变体使用了不同编辑器配色，请审查新版本")
             resources[scheme_path] = generated
@@ -176,7 +168,7 @@ def build(source_jar: Path, *, standalone: bool = False, accent: str = "blue") -
             ET.SubElement(extensions, "themeProvider", {
                 **provider.attrib, "id": LOCAL_THEME + suffix, "path": "/" + path
             })
-        ET.SubElement(extensions, "bundledColorScheme", id=LOCAL_THEME + ".editor", path=f"/{PREFIX}/mocha")
+        ET.SubElement(extensions, "bundledColorScheme", id=LOCAL_THEME + ".editor", path=f"/{PREFIX}/scheme")
         resources["META-INF/plugin.xml"] = ET.tostring(plugin, encoding="utf-8")
     output = io.BytesIO()
     with ZipFile(output, "w") as target:

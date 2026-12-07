@@ -1,10 +1,9 @@
-"""Catppuccin Mocha 外观桌面界面：选择强调色，预览效果，应用到选中的 IDE。"""
+"""Catppuccin 外观桌面界面：选择配色和强调色，预览效果，应用到选中的 IDE。"""
 
 from __future__ import annotations
 
 import argparse
 import math
-import os
 import queue
 import subprocess
 import sys
@@ -23,37 +22,19 @@ except ImportError:
     sys.exit("缺少 Tkinter，请安装系统 Python 的 Tk 支持（Debian/Ubuntu 上为 python3-tk）。")
 
 from . import CLI_COMMAND, __version__, child_env
-from .apply import SCHEME, SCHEME_ACCENTS, pending_request, read_bytes, setting, worker_is_alive
-from .builder import ACCENTS
+from .apply import CHOICES, SCHEME, pending_request, read_bytes, setting, worker_is_alive
+from .builder import DEFAULT_ACCENT, DEFAULT_FLAVOR
 from .discovery import Profile, discover
+from .palette import ACCENT_NAMES, FLAVORS
 
-CRUST = "#11111b"
-MANTLE = "#181825"
-BASE = "#1e1e2e"
-SURFACE0 = "#313244"
-SURFACE1 = "#45475a"
-SURFACE2 = "#585b70"
-OVERLAY0 = "#6c7086"
-OVERLAY2 = "#9399b2"
-SUBTEXT0 = "#a6adc8"
-TEXT = "#cdd6f4"
-RED = "#f38ba8"
-GREEN = "#a6e3a1"
-YELLOW = "#f9e2af"
-PEACH = "#fab387"
-MAUVE = "#cba6f7"
-SKY = "#89dceb"
-BLUE = "#89b4fa"
-MAROON = "#eba0ac"
-
-ACTION_NAMES = {
-    "apply": "应用主题",
-    "apply-accent": "应用主题",
-    "theme-only": "应用主题",
-    "install-only": "安装插件",
-    "restore": "恢复主题",
-    "restore-theme": "恢复主题",
-}
+ACTION_NAMES = {"apply": "应用主题", "select": "应用主题", "install-only": "安装插件", "restore": "恢复主题"}
+# 界面本身固定使用 Mocha，强调色也取 Mocha 的色值，保证在深色背景上清晰。
+MOCHA = FLAVORS["mocha"].colors
+CRUST, MANTLE, BASE = MOCHA["crust"], MOCHA["mantle"], MOCHA["base"]
+SURFACE0, SURFACE1, SURFACE2 = MOCHA["surface0"], MOCHA["surface1"], MOCHA["surface2"]
+OVERLAY0, OVERLAY2 = MOCHA["overlay0"], MOCHA["overlay2"]
+SUBTEXT0, TEXT = MOCHA["subtext0"], MOCHA["text"]
+RED, GREEN, YELLOW = MOCHA["red"], MOCHA["green"], MOCHA["yellow"]
 
 
 def mix(color: str, other: str, amount: float) -> str:
@@ -76,6 +57,7 @@ def rounded(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float, r: fl
 class Ide:
     profile: Profile
     scheme: str | None = None
+    flavor: str | None = None
     accent: str | None = None
     pending: str | None = None
     stale: bool = False
@@ -88,7 +70,7 @@ def inspect(profile: Profile) -> Ide:
     try:
         scheme = setting(read_bytes(profile.config / "options" / SCHEME.filename), SCHEME)
         ide.scheme = scheme.removeprefix("_@user_") if scheme else None
-        ide.accent = SCHEME_ACCENTS.get(ide.scheme or "")
+        ide.flavor, ide.accent = CHOICES.get(ide.scheme or "", (None, None))
     except (OSError, ValueError, ET.ParseError):
         ide.error = "无法读取配色"
     try:
@@ -164,13 +146,91 @@ class Button(tk.Canvas):
         self.create_text(width / 2, height / 2, text=self.text, fill=color, font=self.app.fonts["button"])
 
 
+class FlavorPicker(tk.Canvas):
+    """四种配色的分段选择器，支持方向键切换。"""
+
+    def __init__(self, parent: tk.Misc, app: App) -> None:
+        super().__init__(parent, bg=parent["bg"], highlightthickness=0, bd=0, takefocus=1, height=app.px(38))
+        self.app = app
+        self.names = list(FLAVORS)
+        self.hovered: str | None = None
+        self.enabled = True
+        self.focused = False
+        self.bounds: list[tuple[float, float, str]] = []
+        self.bind("<Configure>", lambda _e: self.draw())
+        self.bind("<Motion>", lambda e: self._hover(self._at(e.x) if self.enabled else None))
+        self.bind("<Leave>", lambda _e: self._hover(None))
+        self.bind("<ButtonRelease-1>", self._click)
+        self.bind("<FocusIn>", lambda _e: self._focus(True))
+        self.bind("<FocusOut>", lambda _e: self._focus(False))
+        for key, step in (("<Left>", -1), ("<Right>", 1)):
+            self.bind(key, lambda _e, step=step: self._step(step))
+        self.bind("<Home>", lambda _e: self._select(self.names[0]))
+        self.bind("<End>", lambda _e: self._select(self.names[-1]))
+
+    def _focus(self, value: bool) -> None:
+        self.focused = value
+        self.draw()
+
+    def _at(self, x: float) -> str | None:
+        return next((name for left, right, name in self.bounds if left <= x < right), None)
+
+    def _hover(self, name: str | None) -> None:
+        if name != self.hovered:
+            self.hovered = name
+            self.configure(cursor="hand2" if name else "arrow")
+            self.draw()
+
+    def _click(self, event: tk.Event) -> None:
+        name = self._at(event.x) if 0 <= event.y < self.winfo_height() else None
+        if name:
+            self.focus_set()
+            self._select(name)
+
+    def _step(self, step: int) -> None:
+        index = self.names.index(self.app.flavor.get()) + step
+        self._select(self.names[max(0, min(len(self.names) - 1, index))])
+
+    def _select(self, name: str) -> None:
+        if self.enabled:
+            self.app.flavor.set(name)
+
+    def set_enabled(self, enabled: bool) -> None:
+        self.enabled = enabled
+        self.configure(takefocus=1 if enabled else 0)
+        self.draw()
+
+    def draw(self) -> None:
+        self.delete("all")
+        width, height = self.winfo_width(), int(self["height"])
+        if width < 20:
+            return
+        app, px = self.app, self.app.px
+        font = app.fonts["button"]
+        rounded(self, 0, 0, width, height, px(10), fill=MANTLE, outline=MANTLE)
+        selected = app.flavor.get()
+        pad = px(3)
+        segment = (width - 2 * pad) / len(self.names)
+        self.bounds = []
+        for index, name in enumerate(self.names):
+            left = pad + index * segment
+            right = left + segment
+            self.bounds.append((left, right, name))
+            if name == selected:
+                outline = TEXT if self.focused else SURFACE0
+                rounded(self, left, pad, right, height - pad, px(8), fill=SURFACE0, outline=outline, width=px(1.5))
+            active = name == selected or (name == self.hovered and self.enabled)
+            color = TEXT if active else (SUBTEXT0 if self.enabled else OVERLAY0)
+            self.create_text((left + right) / 2, height / 2, text=FLAVORS[name].name, fill=color, font=font)
+
+
 class AccentPicker(tk.Canvas):
-    """十四种 Mocha 强调色的色块选择器，支持方向键切换。"""
+    """所选配色下十四种强调色的色块选择器，支持方向键切换。"""
 
     def __init__(self, parent: tk.Misc, app: App) -> None:
         super().__init__(parent, bg=parent["bg"], highlightthickness=0, bd=0, takefocus=1)
         self.app = app
-        self.names = list(ACCENTS)
+        self.names = list(ACCENT_NAMES)
         self.hovered: str | None = None
         self.enabled = True
         self.focused = False
@@ -239,13 +299,15 @@ class AccentPicker(tk.Canvas):
         selected = self.app.accent.get()
         radius = self.diameter / 2
         px = self.app.px
+        palette = self.app.palette
+        mark = palette["crust"] if FLAVORS[self.app.flavor.get()].dark else palette["base"]
         for index, name in enumerate(self.names):
             edge = radius + px(6)
             step = (width - 2 * edge) / max(1, columns - 1)
             cx = edge + (index % columns) * step
             cy = (index // columns + 0.5) * self.cell
             self.positions[name] = (cx, cy)
-            color = ACCENTS[name] if self.enabled or name == selected else mix(ACCENTS[name], BASE, 0.35)
+            color = palette[name] if self.enabled or name == selected else mix(palette[name], BASE, 0.35)
             if name == selected:
                 ring = radius + px(5)
                 outline = TEXT if self.focused else color
@@ -256,33 +318,35 @@ class AccentPicker(tk.Canvas):
             self.create_oval(cx - radius, cy - radius, cx + radius, cy + radius, fill=color, outline=color)
             if name == selected:
                 self.create_line(cx - px(6), cy, cx - px(1.5), cy + px(4.5), cx + px(6.5), cy - px(5),
-                                 fill=CRUST, width=px(2.5), capstyle="round", joinstyle="round")
+                                 fill=mark, width=px(2.5), capstyle="round", joinstyle="round")
 
 
 class Preview(tk.Canvas):
-    """Islands 布局的 IDE 示意图，强调色用于项目标识、选中项、编辑器标签和进度条。"""
+    """所选配色下 Islands 布局的 IDE 示意图，强调色用于项目标识、选中项、编辑器标签和进度条。"""
 
     def __init__(self, parent: tk.Misc, app: App) -> None:
-        super().__init__(parent, bg=CRUST, highlightthickness=0, bd=0)
+        super().__init__(parent, bg=parent["bg"], highlightthickness=0, bd=0)
         self.app = app
         self.bind("<Configure>", lambda _e: self.draw())
 
-    def _code(self, name: str) -> list[list[tuple[str, str]]]:
+    def _code(self, c: dict[str, str], flavor: str, name: str) -> list[list[tuple[str, str]]]:
+        key, text, const, op, string = c["mauve"], c["text"], c["peach"], c["sky"], c["green"]
+        punct, call, kind = c["overlay2"], c["blue"], c["yellow"]
         return [
-            [("from", MAUVE), (" builder ", TEXT), ("import", MAUVE), (" ACCENTS", PEACH)],
+            [("from", key), (" palette ", text), ("import", key), (" FLAVORS", const)],
+            [("FLAVOR ", const), ("= ", op), (f'"{flavor}"', string)],
+            [("ACCENT ", const), ("= ", op), (f'"{name}"', string)],
+            [("COLORS ", const), ("= ", op), ("FLAVORS", const), ("[", punct), ("FLAVOR", const), ("]", punct)],
             [],
-            [("ACCENT ", PEACH), ("= ", SKY), (f'"{name}"', GREEN)],
+            [("def", key), (" ", text), ("preview", call), ("(", punct), ("accent", c["maroon"]),
+             (": ", punct), ("str", kind), (") -> ", punct), ("str", kind), (":", punct)],
+            [("    color ", text), ("= ", op), ("COLORS", const), ("[accent]", punct)],
+            [("    ", text), ("return", key), (' f"', string), ("{accent}", text), (" ", string),
+             ("{color}", text), ('"', string)],
             [],
-            [("def", MAUVE), (" ", TEXT), ("preview", BLUE), ("(", OVERLAY2), ("accent", MAROON),
-             (": ", OVERLAY2), ("str", YELLOW), (") -> ", OVERLAY2), ("str", YELLOW), (":", OVERLAY2)],
-            [("    # 返回强调色的名称和色值", OVERLAY2)],
-            [("    color ", TEXT), ("= ", SKY), ("ACCENTS", PEACH), ("[accent]", OVERLAY2)],
-            [("    ", TEXT), ("return", MAUVE), (' f"', GREEN), ("{accent}", TEXT), (" ", GREEN),
-             ("{color}", TEXT), ('"', GREEN)],
-            [],
-            [("for", MAUVE), (" other ", TEXT), ("in", MAUVE), (" ACCENTS", PEACH), (":", OVERLAY2)],
-            [("    ", TEXT), ("if", MAUVE), (" other ", TEXT), ("!= ", SKY), ("ACCENT", PEACH), (":", OVERLAY2)],
-            [("        ", TEXT), ("print", BLUE), ("(", OVERLAY2), ("preview", BLUE), ("(other))", OVERLAY2)],
+            [("for", key), (" other ", text), ("in", key), (" COLORS", const), (":", punct)],
+            [("    ", text), ("if", key), (" other ", text), ("!= ", op), ("ACCENT", const), (":", punct)],
+            [("        ", text), ("print", call), ("(", punct), ("preview", call), ("(other))", punct)],
         ]
 
     def _text(self, x: float, y: float, text: str, color: str, font: tkfont.Font, limit: float) -> float:
@@ -299,23 +363,26 @@ class Preview(tk.Canvas):
         if width < 50 or height < 50:
             return
         app, px = self.app, self.app.px
-        accent, name = app.color, app.accent.get()
+        c, flavor, name = app.palette, app.flavor.get(), app.accent.get()
+        accent = c[name]
+        on_accent = c["crust"] if FLAVORS[flavor].dark else c["base"]
         small, body, bold = app.fonts["small"], app.fonts["body"], app.fonts["bold"]
         mono = app.fonts["mono"]
         gap, radius = px(7), px(10)
-        rounded(self, 0, 0, width, height, px(12), fill=CRUST, outline=SURFACE0)
+        rounded(self, 0, 0, width, height, px(12), fill=c["crust"], outline=c["crust"])
 
         # 主工具栏
         bar = px(38)
         chip = px(20)
         x, y = px(16), bar / 2
         rounded(self, x, y - chip / 2, x + chip, y + chip / 2, px(5), fill=accent, outline=accent)
-        self.create_text(x + chip / 2, y, text="JC", fill=CRUST, font=app.fonts["tiny"])
-        x = self._text(x + chip + px(8), y, "jetbrains-config", TEXT, bold, width)
-        self._text(x + px(14), y, "⎇ main", SUBTEXT0, small, width)
+        self.create_text(x + chip / 2, y, text="CA", fill=on_accent, font=app.fonts["tiny"])
+        x = self._text(x + chip + px(8), y, "catppuccin", c["text"], bold, width)
+        self._text(x + px(14), y, "⎇ main", c["subtext0"], small, width)
         run_x = width - px(26)
-        self.create_polygon(run_x, y - px(6), run_x, y + px(6), run_x + px(10), y, fill=GREEN, outline=GREEN)
-        self.create_text(run_x - px(8), y, text="main.py", anchor="e", fill=SUBTEXT0, font=small)
+        self.create_polygon(run_x, y - px(6), run_x, y + px(6), run_x + px(10), y,
+                            fill=c["green"], outline=c["green"])
+        self.create_text(run_x - px(8), y, text="main.py", anchor="e", fill=c["subtext0"], font=small)
 
         status = px(26)
         top, bottom = bar, height - status
@@ -324,11 +391,13 @@ class Preview(tk.Canvas):
         # 项目工具窗口
         if width > px(560):
             tree_right = left + min(px(210), width * 0.3)
-            rounded(self, left, top, tree_right, bottom, radius, fill=BASE, outline=BASE)
+            rounded(self, left, top, tree_right, bottom, radius, fill=c["base"], outline=c["base"])
             rows = [
-                (0, "▾", "jetbrains-config", None), (1, "▸", "dist", None), (1, "▸", "upstream", None),
-                (1, "", "apply.py", YELLOW), (1, "", "builder.py", YELLOW), (1, "", "main.py", YELLOW),
-                (1, "", "discovery.py", YELLOW), (1, "", "README.md", SKY), (1, "", "build.sh", GREEN),
+                (0, "▾", "catppuccin", None), (1, "▸", "dist", None), (1, "▸", "upstream", None),
+                (1, "", "apply.py", c["yellow"]), (1, "", "builder.py", c["yellow"]),
+                (1, "", "main.py", c["yellow"]), (1, "", "palette.py", c["yellow"]),
+                (1, "", "discovery.py", c["yellow"]), (1, "", "README.md", c["sky"]),
+                (1, "", "build.sh", c["green"]),
             ]
             row_height = px(24)
             for index, (level, arrow, label, dot) in enumerate(rows):
@@ -338,33 +407,33 @@ class Preview(tk.Canvas):
                 if label == "main.py":
                     rounded(self, left + px(6), ry - row_height / 2 + px(1), tree_right - px(6),
                             ry + row_height / 2 - px(1), px(6),
-                            fill=mix(accent, BASE, 0.24), outline=mix(accent, BASE, 0.24))
+                            fill=mix(accent, c["base"], 0.24), outline=mix(accent, c["base"], 0.24))
                 rx = left + px(14) + level * px(16)
                 if arrow:
-                    self.create_text(rx, ry, text=arrow, anchor="w", fill=OVERLAY2, font=small)
+                    self.create_text(rx, ry, text=arrow, anchor="w", fill=c["overlay2"], font=small)
                 else:
                     self.create_oval(rx + px(2), ry - px(3), rx + px(8), ry + px(3), fill=dot, outline=dot)
-                self._text(rx + px(16), ry, label, TEXT, body, tree_right - px(8))
+                self._text(rx + px(16), ry, label, c["text"], body, tree_right - px(8))
             left = tree_right + gap
 
         # 编辑器
         right = width - gap
-        rounded(self, left, top, right, bottom, radius, fill=BASE, outline=BASE)
+        rounded(self, left, top, right, bottom, radius, fill=c["base"], outline=c["base"])
         tabs = px(36)
-        self.create_line(left, top + tabs, right, top + tabs, fill=SURFACE0)
+        self.create_line(left, top + tabs, right, top + tabs, fill=c["surface0"])
         x = left + px(6)
         for index, label in enumerate(("main.py", "apply.py", "README.md")):
             label_width = body.measure(label) + px(28)
             if x + label_width > right - px(6):
                 break
-            color = accent if index == 0 else SUBTEXT0
+            color = accent if index == 0 else c["subtext0"]
             self.create_text(x + label_width / 2, top + tabs / 2, text=label, fill=color, font=body)
             if index == 0:
                 self.create_rectangle(x + px(4), top + tabs - px(2), x + label_width - px(4), top + tabs,
                                       fill=accent, outline=accent)
             x += label_width
 
-        lines = self._code(name)
+        lines = self._code(c, flavor, name)
         line_height = mono.metrics("linespace") * 1.2
         code_top = top + tabs + px(10)
         gutter = left + mono.measure("00") + px(18)
@@ -375,34 +444,35 @@ class Preview(tk.Canvas):
                 break
             if index == current:
                 self.create_rectangle(left, ly - line_height / 2, right, ly + line_height / 2,
-                                      fill=mix(SURFACE0, BASE, 0.55), outline="")
-            number_color = TEXT if index == current else SURFACE2
+                                      fill=mix(c["surface0"], c["base"], 0.55), outline="")
+            number_color = c["text"] if index == current else c["surface2"]
             self.create_text(gutter - px(12), ly, text=str(index + 1), anchor="e", fill=number_color, font=mono)
             x = gutter + px(6)
             for text, color in tokens:
                 x = self._text(x, ly, text, color, mono, right - px(12))
             if index == current:
                 self.create_line(x + px(1), ly - line_height * 0.32, x + px(1), ly + line_height * 0.32,
-                                 fill="#f5e0dc", width=px(2))
+                                 fill=c["rosewater"], width=px(2))
 
         # 状态栏
         y = height - status / 2
-        crumbs = px(16) + small.measure("jetbrains-config › main.py") + px(12)
+        crumbs = px(16) + small.measure("catppuccin › main.py") + px(12)
         x = width - px(16)
         for label in ("Python 3.12", "UTF-8", "8:23"):
             if x - small.measure(label) < crumbs + px(40):
                 break
-            self.create_text(x, y, text=label, anchor="e", fill=SUBTEXT0, font=small)
+            self.create_text(x, y, text=label, anchor="e", fill=c["subtext0"], font=small)
             x -= small.measure(label) + px(14)
         limit = x + px(14) - px(12)
-        x = self._text(px(16), y, "jetbrains-config", SUBTEXT0, small, limit)
-        x = self._text(x + px(6), y, "›", OVERLAY0, small, limit)
-        crumbs = self._text(x + px(6), y, "main.py", SUBTEXT0, small, limit)
+        x = self._text(px(16), y, "catppuccin", c["subtext0"], small, limit)
+        x = self._text(x + px(6), y, "›", c["overlay0"], small, limit)
+        crumbs = self._text(x + px(6), y, "main.py", c["subtext0"], small, limit)
         x = limit + px(12) - px(14)
         track = px(90)
         if x - track > crumbs + px(20):
-            rounded(self, x - track, y - px(2.5), x, y + px(2.5), px(2.5), fill=SURFACE0, outline=SURFACE0)
-            rounded(self, x - track, y - px(2.5), x - track * 0.38, y + px(2.5), px(2.5), fill=accent, outline=accent)
+            top, bottom, r = y - px(2.5), y + px(2.5), px(2.5)
+            rounded(self, x - track, top, x, bottom, r, fill=c["surface0"], outline=c["surface0"])
+            rounded(self, x - track, top, x - track * 0.38, bottom, r, fill=accent, outline=accent)
 
 
 class IdeCard(tk.Canvas):
@@ -485,14 +555,17 @@ class IdeCard(tk.Canvas):
         self.create_text(text_x, middle + px(11), text=version, anchor="w",
                          fill=OVERLAY2, font=app.fonts["small"])
 
-        # 色点表示当前强调色，空心圆表示未使用本地 Mocha 主题。
+        # 右上角是当前配色和强调色，空心圆表示未使用本地 Catppuccin 主题。
         right = width - px(16)
         badge = self._badge()
         cy = middle - px(11) if badge else middle
         r = px(6)
-        if self.ide.accent:
-            dot = ACCENTS[self.ide.accent]
+        if self.ide.flavor and self.ide.accent:
+            flavor = FLAVORS[self.ide.flavor]
+            dot = flavor.colors[self.ide.accent]
             self.create_oval(right - 2 * r, cy - r, right, cy + r, fill=dot, outline=dot)
+            self.create_text(right - 2 * r - px(8), cy, text=flavor.name, anchor="e",
+                             fill=OVERLAY2, font=app.fonts["small"])
         else:
             self.create_oval(right - 2 * r, cy - r, right, cy + r, outline=SURFACE2, width=px(1.5))
         if badge:
@@ -505,7 +578,8 @@ class App:
         self.root = root
         self.install_root = install_root
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96)
-        self.accent = tk.StringVar(root, "blue")
+        self.flavor = tk.StringVar(root, DEFAULT_FLAVOR)
+        self.accent = tk.StringVar(root, DEFAULT_ACCENT)
         self.cards: list[IdeCard] = []
         self.events: queue.Queue[tuple[str, object]] = queue.Queue()
         self.running = False
@@ -517,7 +591,7 @@ class App:
         root.title("JetBrains 外观")
         root.configure(bg=CRUST)
         root.geometry(f"{self.px(960)}x{self.px(640)}")
-        root.minsize(self.px(760), self.px(520))
+        root.minsize(self.px(760), self.px(560))
         style = ttk.Style(root)
         style.theme_use("clam")
         style.configure(
@@ -529,7 +603,8 @@ class App:
 
         self._build_sidebar()
         self._build_main()
-        self.accent.trace_add("write", lambda *_a: self.user_changed(self.accent_changed))
+        for variable in (self.flavor, self.accent):
+            variable.trace_add("write", lambda *_a: self.user_changed(self.accent_changed))
         root.bind("<Control-Return>", lambda _e: self.apply())
         root.bind("<Control-a>", lambda e: None if e.widget is self.log else self.select_all())
         root.bind("<F5>", lambda _e: self.refresh())
@@ -546,7 +621,13 @@ class App:
 
     @property
     def color(self) -> str:
-        return ACCENTS[self.accent.get()]
+        """界面控件使用的强调色。"""
+        return MOCHA[self.accent.get()]
+
+    @property
+    def palette(self) -> dict[str, str]:
+        """所选配色的色板，用于色块和预览。"""
+        return FLAVORS[self.flavor.get()].colors
 
     def _setup_fonts(self) -> None:
         families = set(tkfont.families(self.root))
@@ -627,12 +708,14 @@ class App:
         main = tk.Frame(self.root, bg=BASE, padx=px(28), pady=px(22))
         main.pack(side="left", fill="both", expand=True)
         main.columnconfigure(0, weight=1)
-        main.rowconfigure(1, weight=1)
+        main.rowconfigure(2, weight=1)
 
+        self.flavor_picker = FlavorPicker(main, self)
+        self.flavor_picker.grid(row=0, column=0, sticky="ew", pady=(0, px(14)))
         self.picker = AccentPicker(main, self)
-        self.picker.grid(row=0, column=0, sticky="ew", pady=(0, px(18)))
+        self.picker.grid(row=1, column=0, sticky="ew", pady=(0, px(16)))
         self.preview = Preview(main, self)
-        self.preview.grid(row=1, column=0, sticky="nsew")
+        self.preview.grid(row=2, column=0, sticky="nsew")
 
         self.log_frame = tk.Frame(main, bg=MANTLE, highlightthickness=1, highlightbackground=SURFACE0)
         self.log = tk.Text(
@@ -648,7 +731,7 @@ class App:
         self.log.tag_configure("error", foreground=RED)
 
         actions = tk.Frame(main, bg=BASE)
-        actions.grid(row=3, column=0, sticky="ew", pady=(px(18), 0))
+        actions.grid(row=4, column=0, sticky="ew", pady=(px(18), 0))
         self.apply_button = Button(actions, self, "应用", self.apply, "primary")
         self.apply_button.pack(side="right")
         self.restore_button = Button(actions, self, "恢复原主题", self.confirm_restore, "secondary")
@@ -679,9 +762,11 @@ class App:
             return
         ides = [inspect(profile) for profile in profiles]
         if initial:
-            used = Counter(ide.accent for ide in ides if ide.accent)
+            used = Counter((ide.flavor, ide.accent) for ide in ides if ide.flavor and ide.accent)
             if used:
-                self.accent.set(used.most_common(1)[0][0])
+                flavor, accent = used.most_common(1)[0][0]
+                self.flavor.set(flavor)
+                self.accent.set(accent)
         for ide in ides:
             card = IdeCard(self.list_frame, self, ide, ide.profile.config in chosen)
             card.pack(fill="x")
@@ -711,6 +796,7 @@ class App:
         self.user_changed(self.selection_changed)
 
     def accent_changed(self) -> None:
+        self.flavor_picker.draw()
         self.picker.draw()
         self.preview.draw()
         for card in self.cards:
@@ -753,7 +839,7 @@ class App:
     def toggle_log(self, show: bool | None = None) -> None:
         self.log_visible = not self.log_visible if show is None else show
         if self.log_visible:
-            self.log_frame.grid(row=2, column=0, sticky="ew", pady=(self.px(14), 0))
+            self.log_frame.grid(row=3, column=0, sticky="ew", pady=(self.px(14), 0))
             self.log_button.set_text("隐藏输出")
         else:
             self.log_frame.grid_remove()
@@ -771,8 +857,9 @@ class App:
         chosen = self.selected()
         if self.running or not chosen:
             return
-        accent = self.accent.get()
-        self._run(f"应用 {accent.title()}", "apply", ["--accent", accent], chosen)
+        flavor, accent = self.flavor.get(), self.accent.get()
+        self._run(f"应用 {FLAVORS[flavor].name} {accent.title()}", "apply",
+                  ["--flavor", flavor, "--accent", accent], chosen)
 
     def confirm_restore(self) -> None:
         chosen = self.selected()
@@ -859,6 +946,7 @@ class App:
         self.last_action = "done"
 
     def _set_busy(self, busy: bool) -> None:
+        self.flavor_picker.set_enabled(not busy)
         self.picker.set_enabled(not busy)
         for card in self.cards:
             card.set_enabled(not busy)
@@ -907,11 +995,11 @@ def main(argv: list[str] | None = None) -> int:
 
         return cli(argv[1:])
     parser = argparse.ArgumentParser(prog="python main.py", description=__doc__)
-    parser.add_argument("--version", action="version", version=f"jetbrains-mocha-accent {__version__}")
+    parser.add_argument("--version", action="version", version=f"jetbrains-catppuccin {__version__}")
     parser.add_argument("--install-root", type=Path, help="指定 IDE 安装目录或它们的父目录")
     options = parser.parse_args(argv)
     try:
-        root = tk.Tk(className="jetbrains-mocha-accent")
+        root = tk.Tk(className="jetbrains-catppuccin")
     except tk.TclError as error:
         print(f"无法打开桌面窗口  {error}", file=sys.stderr)
         return 1

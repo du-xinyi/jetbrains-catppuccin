@@ -1,4 +1,4 @@
-"""安装、更新或恢复 IntelliJ 平台 IDE 的 Catppuccin Mocha 主题。"""
+"""安装、更新或恢复 IntelliJ 平台 IDE 的 Catppuccin 主题。"""
 
 from __future__ import annotations
 
@@ -25,31 +25,36 @@ from datetime import datetime
 from pathlib import Path
 
 from . import CLI_COMMAND, DATA, __version__, child_env
-from .builder import ACCENTS, LOCAL_THEME, build, scheme_name
+from .builder import DEFAULT_ACCENT, DEFAULT_FLAVOR, LOCAL_THEME, build, scheme_name
 from .discovery import Profile, discover
+from .palette import ACCENT_NAMES, FLAVORS
 
 BUILTIN = DATA / "upstream/3.6.2/Catppuccin Theme-3.6.2.jar"
-WORKER_PROTOCOL = 2
-# restore-theme 和 theme-only 来自旧版本的预约记录，行为分别与 restore 和 apply-accent 相同。
-RESTORE_ACTIONS = ("restore", "restore-theme")
+WORKER_PROTOCOL = 3
 OFFICIAL_PLUGIN = "com.github.catppuccin.jetbrains"
 LOCAL_PLUGIN = LOCAL_THEME + ".theme"
 ISLANDS_THEME = LOCAL_THEME + ".islands"
 ISLANDS_BUILD = 253
-# 旧版 Blue 插件的 ID 和安装路径保持稳定，切换颜色时原地更新同一插件。
-THEMES = {
-    "com.github.catppuccin.mocha.jetbrains": LOCAL_THEME,
-    "com.github.catppuccin.mocha.islands.jetbrains": ISLANDS_THEME,
-}
-SCHEME_ACCENTS = {scheme_name(accent): accent for accent in ACCENTS}
+# 动作：apply 只更新插件并沿用已有设置，select 切换到指定配色，install-only 只装插件，restore 恢复。
+
+
+def official_theme(flavor: str, islands: bool) -> str:
+    return f"com.github.catppuccin.{flavor}{'.islands' if islands else ''}.jetbrains"
+
+
+# 官方主题 ID 对应的本地主题变体，切换时保持普通或 Islands 界面。
+THEMES = {official_theme(flavor, islands): ISLANDS_THEME if islands else LOCAL_THEME
+          for flavor in FLAVORS for islands in (False, True)}
+# 本地编辑器配色名称对应的配色和强调色。
+CHOICES = {scheme_name(flavor, accent): (flavor, accent) for flavor in FLAVORS for accent in ACCENT_NAMES}
 LOCAL_LAFS = {LOCAL_THEME: LOCAL_THEME, ISLANDS_THEME: ISLANDS_THEME}
-for name in SCHEME_ACCENTS:
+for name in CHOICES:
     LOCAL_LAFS[name] = LOCAL_THEME
     LOCAL_LAFS["Islands " + name] = ISLANDS_THEME
-
+# 本地编辑器配色对应的官方配色，没有安装前的记录时用于恢复。
 RESTORE_SCHEMES = {
-    prefix + name: prefix + "Catppuccin Mocha"
-    for name in SCHEME_ACCENTS for prefix in ("", "_@user_")
+    prefix + name: prefix + f"Catppuccin {FLAVORS[flavor].name}"
+    for name, (flavor, _accent) in CHOICES.items() for prefix in ("", "_@user_")
 }
 
 
@@ -330,23 +335,6 @@ def config_changes(profile: Profile, action: str, name: str | None) -> dict[Path
         return changes
 
     originals = json.loads(baseline.read_bytes()) if baseline.is_file() else None
-    if originals is None and profile.jar.is_file():
-        # 旧安装只保存了原始 XML；用户可能在安装后切换过普通和 Islands 变体。
-        snapshots = sorted((profile.state / "backups").glob("*-first-install"), reverse=True)
-        if snapshots and all((snapshots[0] / s.filename).is_file() for s in (LAF, SCHEME)):
-            originals = {
-                name: describe_setting((snapshots[0] / spec.filename).read_bytes(), spec)
-                for name, spec in (("theme", LAF), ("scheme", SCHEME))
-            }
-    if originals is not None and isinstance(originals["theme"], str):
-        # The earlier WebStorm script stored only the original values.
-        originals = {
-            name: {
-                "file": True, "component": True, "node": value != "未设置",
-                "value": None if value == "未设置" else value,
-            }
-            for name, value in originals.items()
-        }
     schemes = dict.fromkeys(RESTORE_SCHEMES, originals["scheme"]["value"]) if originals else RESTORE_SCHEMES
     updated_laf = data[LAF]
     if updated_laf is not None:
@@ -355,8 +343,9 @@ def config_changes(profile: Profile, action: str, name: str | None) -> dict[Path
             if originals:
                 origin = originals["theme"]
             else:
-                fallback = {blue: official for official, blue in THEMES.items()}
-                origin = {"value": fallback[LOCAL_LAFS[theme]]}
+                # 没有安装前的记录时，回到同一配色的官方主题。
+                flavor = CHOICES.get((scheme or "").removeprefix("_@user_"), (DEFAULT_FLAVOR,))[0]
+                origin = {"value": official_theme(flavor, LOCAL_LAFS[theme] == ISLANDS_THEME)}
             updated_laf = edit_setting(updated_laf, LAF, origin["value"], origin)
     updated_scheme = data[SCHEME]
     if updated_scheme is not None and scheme in schemes:
@@ -392,7 +381,7 @@ def requested_changes(
     profile: Profile, action: str, artifact: bytes | None,
 ) -> dict[Path, bytes | None]:
     path = profile.jar
-    restore = action in RESTORE_ACTIONS
+    restore = action == "restore"
     old_jar = read_bytes(path)
     if old_jar is not None and descriptor(old_jar).findtext("id") != LOCAL_PLUGIN:
         raise ValueError(f"目录中已有其他插件 {path}")
@@ -402,11 +391,11 @@ def requested_changes(
     name = None if restore else descriptor(artifact).findtext("name")
     if action != "install-only":
         changes.update(config_changes(profile, action, name))
-    if old_jar is not None and (restore or action in ("theme-only", "apply-accent")):
+    if old_jar is not None and (restore or action == "select"):
         # IDE 切换主题后还会保存上次的编辑器方案。只修复指向本地插件的引用。
         other = profile.config / "options/other.xml"
         data = changes[other] if other in changes else read_bytes(other)
-        if data and b"Catppuccin Mocha " in data:
+        if data and b"Catppuccin " in data:
             properties = xml_tree(data).findtext("./component[@name='PropertyService']")
             previous = json.loads(properties).get("keyToString", {}).get("previousColorScheme") if properties else None
             colors = profile.config / "options" / SCHEME.filename
@@ -414,7 +403,7 @@ def requested_changes(
             if not restore and previous in RESTORE_SCHEMES:
                 target = ("_@user_" if previous.startswith("_@user_") else "") + name
             if previous in RESTORE_SCHEMES and target and previous != target:
-                if target == "Catppuccin Mocha":
+                if target == RESTORE_SCHEMES[previous].removeprefix("_@user_"):
                     target = RESTORE_SCHEMES[previous]
                 for quote in (b'"', b"&quot;"):
                     key = quote + b"previousColorScheme" + quote
@@ -454,7 +443,7 @@ def commit(profile: Profile, action: str, changes: dict[Path, bytes | None]) -> 
                 write_atomic(path, saved.read_bytes(), stat.S_IMODE(saved.stat().st_mode))
         raise
     path = profile.jar
-    if action in RESTORE_ACTIONS and path in changes:
+    if path in changes and changes[path] is None:
         for directory in (path.parent, path.parent.parent):
             if not directory.is_dir() or any(directory.iterdir()):
                 break
@@ -473,9 +462,7 @@ def worker_is_alive(request: dict) -> bool:
 
 
 def staged_path(profile: Profile, request: dict) -> Path:
-    if request.get("protocol") == WORKER_PROTOCOL:
-        return profile.state / f"pending-{request['token']}.jar"
-    return profile.state / "pending.jar"
+    return profile.state / f"pending-{request.get('token', '')}.jar"
 
 
 def clear_pending(profile: Profile, request: dict) -> None:
@@ -539,11 +526,25 @@ def worker(profile: Profile, token: str, process: int) -> None:
             if process is not None:
                 continue
             action = request["action"]
-            artifact = None if action in RESTORE_ACTIONS else staged_path(profile, request).read_bytes()
+            artifact = None if action == "restore" else staged_path(profile, request).read_bytes()
             changes = requested_changes(profile, action, artifact)
             commit(profile, action, changes)
             clear_pending(profile, request)
             return
+
+
+def current_choice(profile: Profile, request: dict) -> tuple[str, str] | None:
+    """读取已预约或已安装插件的配色和强调色。"""
+    candidates = [profile.jar]
+    if request and request.get("action") != "restore":
+        candidates.insert(0, staged_path(profile, request))
+    for jar in candidates:
+        if jar.is_file():
+            plugin = descriptor(jar)
+            if plugin.findtext("id") != LOCAL_PLUGIN:
+                raise ValueError(f"目录中已有其他插件 {jar}")
+            return CHOICES.get(plugin.findtext("name", ""))
+    return None
 
 
 def cancel(profile: Profile) -> None:
@@ -576,30 +577,22 @@ def stop_worker(request: dict) -> None:
 
 def apply(
     profile: Profile, action: str, install_root: Path | None, profiles: list[Profile],
-    accent: str | None = None,
+    flavor: str | None = None, accent: str | None = None,
 ) -> None:
     with locked(profile):
         previous = pending_request(profile)
         artifact = None
-        if action not in RESTORE_ACTIONS:
-            if accent is None:
-                # 无参数更新使用这个 IDE 已预约或已安装的颜色，首次安装沿用 Blue。
-                source_jar = profile.jar
-                if previous and previous.get("action") not in RESTORE_ACTIONS:
-                    pending = staged_path(profile, previous)
-                    if pending.is_file():
-                        source_jar = pending
-                        if action == "apply" and previous["action"] in ("theme-only", "apply-accent"):
-                            action = "apply-accent"
-                accent = "blue"
-                if source_jar.is_file():
-                    plugin = descriptor(source_jar)
-                    if plugin.findtext("id") != LOCAL_PLUGIN:
-                        raise ValueError(f"目录中已有其他插件 {source_jar}")
-                    accent = SCHEME_ACCENTS[plugin.findtext("name")]
+        if action != "restore":
+            # 没指定的部分沿用已预约或已安装的选择，首次安装使用官方默认的 Mocha Mauve。
+            current = current_choice(profile, previous)
+            if action == "apply" and previous.get("action") == "select":
+                action = "select"
+            flavor = flavor or (current[0] if current else DEFAULT_FLAVOR)
+            accent = accent or (current[1] if current else DEFAULT_ACCENT)
             jar, version, standalone = theme_source(profile, profiles)
-            print(f"{profile.product} {profile.build} 使用 Catppuccin Theme {version} · {accent}", flush=True)
-            artifact = build(jar, standalone=standalone, accent=accent)
+            print(f"{profile.product} {profile.build} 使用 Catppuccin Theme {version} · "
+                  f"{FLAVORS[flavor].name} {accent.title()}", flush=True)
+            artifact = build(jar, standalone=standalone, flavor=flavor, accent=accent)
             check_compatibility(profile, artifact)
         changes = requested_changes(profile, action, artifact)
         if not changes:
@@ -654,12 +647,13 @@ def status(profile: Profile) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     """按当前安装位置发现并处理相应 IDE。"""
-    parser = argparse.ArgumentParser(prog="python -m jetbrains_mocha_accent.apply", description=__doc__)
+    parser = argparse.ArgumentParser(prog="python -m jetbrains_catppuccin.apply", description=__doc__)
     parser.add_argument("--ide", action="append", help="按名称、配置目录标识或产品代码选择 IDE")
     parser.add_argument("--install-root", type=Path)
     parser.add_argument("--config-dir", type=Path, action="append", help="按完整配置目录选择 IDE")
-    parser.add_argument("--version", action="version", version=f"jetbrains-mocha-accent {__version__}")
-    parser.add_argument("--accent", choices=ACCENTS, help="Mocha 主题强调色")
+    parser.add_argument("--version", action="version", version=f"jetbrains-catppuccin {__version__}")
+    parser.add_argument("--flavor", choices=FLAVORS, help="配色，未指定时沿用当前配色，首次安装为 mocha")
+    parser.add_argument("--accent", choices=ACCENT_NAMES, help="强调色，未指定时沿用当前强调色，首次安装为 mauve")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--restore", action="store_const", const="restore", help="恢复原主题和配色，卸载本地插件")
     modes.add_argument("--install-only", action="store_true", help="仅安装插件")
@@ -697,9 +691,9 @@ def main(argv: list[str] | None = None) -> int:
                     worker(profile, token, int(fd))
                 else:
                     action = options.restore or ("install-only" if options.install_only else "apply")
-                    if action == "apply" and options.accent:
-                        action = "apply-accent"
-                    apply(profile, action, options.install_root, profiles, options.accent)
+                    if action == "apply" and (options.flavor or options.accent):
+                        action = "select"
+                    apply(profile, action, options.install_root, profiles, options.flavor, options.accent)
             except (OSError, ValueError, ET.ParseError, zipfile.BadZipFile, KeyError) as error:
                 print(f"{profile.product} {error}", file=sys.stderr)
                 failed = True
